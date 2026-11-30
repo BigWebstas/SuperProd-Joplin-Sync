@@ -8,6 +8,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 Every user-visible change bumps `version` in `manifest.json` and
 `package.json`, plus `PLUGIN_VERSION` in `plugin.js`.
 
+## [1.15.2] - 2026-11-30
+
+### Fixed
+- **Two-way task notes no longer overwrite newer Super Productivity edits.** The
+  plugin read a task's creation time as its last change, so when a note changed
+  on both sides the Joplin text always won, and the two-minute wait before
+  pulling into a recently edited task never applied. It now reads the task's
+  last-modified time.
+
+### Removed
+- **The built-in update check.** The plugin no longer contacts GitHub; the
+  update snack and the plugin page banner are gone. Update from Super
+  Productivity's plugin list.
+
 ## [1.15.1] - 2026-11-19
 
 ### Fixed

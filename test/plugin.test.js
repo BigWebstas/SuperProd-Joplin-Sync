@@ -260,3 +260,41 @@ test('a missing token is reported, not thrown', () =>
     assert.equal(info.success, false);
     assert.match(info.error, /token/i);
   }));
+
+// A task as the app stores it: last change in `modified`, no `updated`.
+const appTask = (modified) => ({ ...TASK, updated: undefined, modified });
+
+function editBothSides(env, spModified, joplinUpdated) {
+  Object.assign(env.sp.tasks.t1, { notes: 'edited in SP', modified: spModified });
+  const note = env.notesIn('Tasks')[0];
+  note.body = note.body.replace('hello', 'edited in Joplin');
+  note.updated_time = joplinUpdated;
+}
+
+test('two-way conflict: a newer Super Productivity edit beats an older Joplin edit', () =>
+  withEnv({ config: taskConfig, tasks: [appTask(Date.now() - 3600e3)] }, async (env) => {
+    await env.sync();
+    editBothSides(env, Date.now() - 600e3, Date.now() - 900e3);
+    await env.sync();
+    assert.equal(env.sp.updates.length, 0);
+    assert.match(env.notesIn('Tasks')[0].body, /edited in SP/);
+  }));
+
+test('two-way conflict: a newer Joplin edit is still pulled', () =>
+  withEnv({ config: taskConfig, tasks: [appTask(Date.now() - 3600e3)] }, async (env) => {
+    await env.sync();
+    editBothSides(env, Date.now() - 900e3, Date.now() - 600e3);
+    await env.sync();
+    assert.equal(env.sp.tasks.t1.notes, 'edited in Joplin');
+  }));
+
+test('two-way: a pull waits while the task was modified moments ago', () =>
+  withEnv({ config: taskConfig, tasks: [appTask(Date.now() - 3600e3)] }, async (env) => {
+    await env.sync();
+    env.sp.tasks.t1.modified = Date.now();
+    const note = env.notesIn('Tasks')[0];
+    note.body = note.body.replace('hello', 'edited in Joplin');
+    await env.sync();
+    assert.equal(env.sp.updates.length, 0);
+    assert.match(env.notesIn('Tasks')[0].body, /edited in Joplin/);
+  }));

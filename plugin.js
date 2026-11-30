@@ -59,10 +59,8 @@
 // access to PluginAPI.
 
 // Keep in step with manifest.json/package.json: the plugin can't read its own
-// manifest, so this is what the update check compares against.
-const PLUGIN_VERSION = '1.15.1';
-const RELEASES_API_URL =
-  'https://api.github.com/repos/BigWebstas/SuperProd-Joplin-Sync/releases/latest';
+// manifest, so this is the version the plugin page shows.
+const PLUGIN_VERSION = '1.15.2';
 
 const TOKEN_SECRET_KEY = 'joplinApiToken';
 const TASK_SYNC_STATE_KEY = 'taskNotesSyncState';
@@ -864,8 +862,6 @@ let isSyncing = false;
 let syncProgress = { active: false, percent: 0, label: '' };
 let pendingRerun = false;
 let lastSyncInfo = null;
-// Set once per app session by checkForUpdate; null until it finds a newer release.
-let availableUpdate = null;
 
 // Heuristic detector for "Super Productivity just ran its own cross-device
 // sync": an incoming remote change tends to touch many tasks in a tight
@@ -1202,6 +1198,12 @@ async function saveTaskSyncState(state) {
   await PluginAPI.persistDataSynced(JSON.stringify(state), TASK_SYNC_STATE_KEY);
 }
 
+// When the task was last changed. The app stores this as `modified`; `updated`
+// is the plugin API's name for it and is kept as a fallback.
+function taskModifiedAt(task) {
+  return task.modified || task.updated || task.created || 0;
+}
+
 async function loadEffectiveConfig() {
   const cfg = (await PluginAPI.getConfig()) || {};
   return {
@@ -1348,9 +1350,8 @@ async function performSync(trigger) {
   if (config.syncTaskNotes) {
     for (const t of allTasks.concat(archivedTasks.filter((a) => archivedIds.has(a.id)))) {
       const syncId = normalizeTaskId(t.id);
-      const spUpdated = t.updated || t.created || 0;
       const current = latestTaskBySyncId.get(syncId);
-      if (!current || spUpdated >= (current.updated || current.created || 0)) {
+      if (!current || taskModifiedAt(t) >= taskModifiedAt(current)) {
         latestTaskBySyncId.set(syncId, t);
       }
     }
@@ -1405,7 +1406,7 @@ async function performSync(trigger) {
                 body: buildTaskBody(t, syncId, buildTaskDecoration(t, config, lookupById, repeatCfgsById)),
                 archived: archivedIds.has(t.id) ? true : undefined,
                 created: t.created,
-                spUpdated: t.updated || t.created || 0,
+                spUpdated: taskModifiedAt(t),
                 lastSynced,
                 lastSyncedDone: config.syncTaskDueDates
                   ? taskSyncState.done[syncId] === undefined
@@ -1424,7 +1425,7 @@ async function performSync(trigger) {
                 // updated/created for older tasks that predate that field.
                 todoDue: config.syncTaskDueDates ? computeTaskDueMs(t) : undefined,
                 todoCompleted: config.syncTaskDueDates
-                  ? (t.isDone ? t.doneOn || t.updated || t.created || Date.now() : 0)
+                  ? (t.isDone ? t.doneOn || taskModifiedAt(t) || Date.now() : 0)
                   : undefined,
               };
             })
@@ -1974,66 +1975,6 @@ async function syncDailySummaries(config, token, tasks, projectsById, habits) {
   }
 }
 
-// Separate from NODE_SYNC_SCRIPT on purpose: it runs once per session and must
-// not add to that script's command-line size budget. Goes through Node because
-// PluginAPI.request needs an extra "http" permission and allowedHosts entry,
-// while nodeExecution is already granted for the sync itself.
-// The require() also matters: the host runs require-free scripts in a bare VM
-// sandbox with no network access, and only spawns a real Node process otherwise.
-const NODE_LATEST_RELEASE_SCRIPT = `
-const https = require('https');
-const body = await new Promise((resolve, reject) => {
-  const req = https.get(
-    args[0],
-    { headers: { 'User-Agent': 'joplin-notes-sync', Accept: 'application/vnd.github+json' } },
-    (res) => {
-      let data = '';
-      res.on('data', (chunk) => (data += chunk));
-      res.on('end', () =>
-        res.statusCode === 200 ? resolve(data) : reject(new Error('GitHub returned ' + res.statusCode)),
-      );
-    },
-  );
-  req.on('error', reject);
-  req.setTimeout(8000, () => req.destroy(new Error('timed out')));
-});
-const release = JSON.parse(body);
-return { tag: release.tag_name, url: release.html_url };
-`;
-
-function isNewerVersion(latest, current) {
-  const a = String(latest).replace(/^v/, '').split('.').map(Number);
-  const b = String(current).replace(/^v/, '').split('.').map(Number);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const x = a[i] || 0;
-    const y = b[i] || 0;
-    if (x !== y) return x > y;
-  }
-  return false;
-}
-
-// Best effort: offline, rate-limited, or no node consent all just mean no
-// update notice this session.
-async function checkForUpdate() {
-  if (!PluginAPI.executeNodeScript) return;
-  try {
-    const outcome = await PluginAPI.executeNodeScript({
-      script: NODE_LATEST_RELEASE_SCRIPT,
-      args: [RELEASES_API_URL],
-      timeout: 10000,
-    });
-    const release = outcome && outcome.success ? outcome.result : null;
-    if (!release || !release.tag || !isNewerVersion(release.tag, PLUGIN_VERSION)) return;
-    availableUpdate = { version: release.tag.replace(/^v/, ''), url: release.url };
-    PluginAPI.showSnack({
-      msg: `Joplin Notes Sync ${availableUpdate.version} is available (you have ${PLUGIN_VERSION}).`,
-      type: 'INFO',
-    });
-  } catch (e) {
-    console.warn('Joplin Notes Sync: update check failed', e);
-  }
-}
-
 // Failure dialog. A manual sync always shows it. Automatic syncs run every
 // interval, so they show it once per distinct error and stay quiet until a sync
 // succeeds again, and never stack a second dialog on an open one.
@@ -2157,7 +2098,6 @@ if (PluginAPI.onMessage) {
           lastSyncInfo,
           syncProgress,
           version: PLUGIN_VERSION,
-          availableUpdate,
         };
       }
       case 'saveToken': {
@@ -2189,7 +2129,6 @@ if (PluginAPI.onMessage) {
 
 PluginAPI.onReady?.(async () => {
   await reloadIntervalFromConfig();
-  checkForUpdate();
 });
 
 PluginAPI.onUnload?.(() => {
